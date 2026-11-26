@@ -211,3 +211,95 @@ jobs:
         with:
           folder: Builds/WebGL
           branch: gh-pages # Ветка для хостинга страниц
+
+  # ЗАДАЧА 7 (ЛР №6): Telegram-оповещение о результате пайплайна
+  # Реализует webhook вручную: по завершении всех задач отправляем POST-запрос
+  # с JSON-нагрузкой в Telegram Bot API (без сторонних action-обёрток).
+  notify:
+    needs: [ sanity_check, run_tests, build_game, mirror_repo, build_docker_image, deploy_to_pages ]
+    # always() — аналог after_script: задача выполняется при ЛЮБОМ исходе остальных,
+    # в том числе если какая-то из них упала или была пропущена.
+    # Дополнительно ограничиваем оригинальным репозиторием, чтобы не спамить
+    # из зеркала-backup, где тяжёлые задачи пропускаются по условию.
+    if: always() && github.repository == 'Molland/Unity-Farmer-Game'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine pipeline status
+        id: status
+        run: |
+          echo "=== Статусы задач пайплайна ==="
+          echo "sanity_check:       ${{ needs.sanity_check.result }}"
+          echo "run_tests:          ${{ needs.run_tests.result }}"
+          echo "build_game:         ${{ needs.build_game.result }}"
+          echo "mirror_repo:        ${{ needs.mirror_repo.result }}"
+          echo "build_docker_image: ${{ needs.build_docker_image.result }}"
+          echo "deploy_to_pages:    ${{ needs.deploy_to_pages.result }}"
+
+          # Первая задача, которая не завершилась успешно, становится "виновником"
+          if [ "${{ needs.sanity_check.result }}" != "success" ]; then
+            echo "stage=sanity_check" >> $GITHUB_OUTPUT
+          elif [ "${{ needs.run_tests.result }}" != "success" ]; then
+            echo "stage=run_tests" >> $GITHUB_OUTPUT
+          elif [ "${{ needs.build_game.result }}" != "success" ]; then
+            echo "stage=build_game" >> $GITHUB_OUTPUT
+          elif [ "${{ needs.mirror_repo.result }}" != "success" ]; then
+            echo "stage=mirror_repo" >> $GITHUB_OUTPUT
+          elif [ "${{ needs.build_docker_image.result }}" != "success" ]; then
+            echo "stage=build_docker_image" >> $GITHUB_OUTPUT
+          elif [ "${{ needs.deploy_to_pages.result }}" != "success" ]; then
+            echo "stage=deploy_to_pages" >> $GITHUB_OUTPUT
+          else
+            echo "stage=none" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Check secrets are configured
+        # GitHub автоматически подменяет значения секретов на *** в логах,
+        # поэтому этот шаг одновременно проверяет наличие секретов и
+        # демонстрирует маскирование учетных данных.
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          echo "TELEGRAM_BOT_TOKEN = $BOT_TOKEN"
+          echo "TELEGRAM_CHAT_ID = $CHAT_ID"
+          if [ -z "$BOT_TOKEN" ] || [ -z "$CHAT_ID" ]; then
+            echo "::error::Секреты TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID не заданы (Settings -> Secrets and variables -> Actions)"
+            exit 1
+          fi
+          echo "Секреты заданы: token ${#BOT_TOKEN} символов, chat_id ${#CHAT_ID} символов"
+
+      - name: Send Telegram notification
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STAGE: ${{ steps.status.outputs.stage }}
+          SITE_URL: "https://molland.github.io/Unity-Farmer-Game/"
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          AUTHOR: ${{ github.event.head_commit.author.name || github.actor }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA=$(echo "$SHA" | cut -c1-7)
+
+          if [ "$STAGE" = "none" ]; then
+            TEXT=$(printf '✅ Сборка Unity-Farmer-Game завершена успешно.\n\n👤 Автор коммита: %s\n🌿 Ветка: %s (%s)\n🎮 Игра доступна: %s\n📋 Прогон: %s' \
+              "$AUTHOR" "$BRANCH" "$SHORT_SHA" "$SITE_URL" "$RUN_URL")
+          else
+            TEXT=$(printf '❌ Сборка Unity-Farmer-Game упала на задаче %s.\n\n👤 Автор коммита: %s\n🌿 Ветка: %s (%s)\n📋 Лог прогона: %s' \
+              "$STAGE" "$AUTHOR" "$BRANCH" "$SHORT_SHA" "$RUN_URL")
+          fi
+
+          echo "Текст уведомления:"
+          echo "$TEXT"
+
+          # JSON собираем через jq: кавычки и переводы строк в тексте
+          # не сломают полезную нагрузку (в методичке строка собирается вручную).
+          PAYLOAD=$(jq -n --arg chat_id "$CHAT_ID" --arg text "$TEXT" \
+            '{chat_id: $chat_id, text: $text}')
+
+          # Ручной webhook в Telegram Bot API методом sendMessage
+          curl -sS --fail-with-body -X POST \
+            "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD"
+          echo "Уведомление отправлено."
