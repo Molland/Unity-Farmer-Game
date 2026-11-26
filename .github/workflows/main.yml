@@ -17,7 +17,7 @@ jobs:
       - name: Check Unity Directories
         run: |
           echo "=== Проверка наличия метаданных Unity ==="
-          if [ -d "ProjectSettings" ]; then echo "Ошибка! (намеренно сломанная проверка для ЛР №6)"; else echo "ProjectSettings найден." && exit 1; fi
+          if [ -d "ProjectSettings_MISSING" ]; then echo "ProjectSettings найден."; else echo "Ошибка! (намеренно сломанная проверка для ЛР №6)" && exit 1; fi
           if [ -d "Packages" ]; then echo "Packages найден."; else echo "Ошибка!" && exit 1; fi
 
       - name: Locate Farmer Game Scripts
